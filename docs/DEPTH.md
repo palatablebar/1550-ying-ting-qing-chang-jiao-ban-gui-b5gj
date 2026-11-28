@@ -16,6 +16,7 @@ AI/ML · 传统ML · 中型
 | M6 | 排片分组 | 差异定位和外推审查 | `src/cinemaready/programming_mix/service.py` | `tests/test_programming_mix.py` |
 | M7 | 清场计划 | 硬规则与额度分配 | `src/cinemaready/usher_windows/service.py` | `tests/test_usher_windows.py` |
 | M8 | 开厅交接 | 单据及额度证据 | `src/cinemaready/hall_handover/service.py` | `tests/test_hall_handover.py` |
+| M9 | 合班回执 | 总耗时分摊与隔离对账 | `src/cinemaready/joint_receipts/` | `tests/test_joint_receipts.py` |
 
 ## 深度登记
 
@@ -30,3 +31,8 @@ AI/ML · 传统ML · 中型
 | TRAP-44 | 校准样本不足 | 分派前转人工判读并保留原因 | `src/cinemaready/slot_backcheck/service.py` | `tests/test_slot_backcheck.py::test_empty_calibration_requires_review` |
 | TRAP-53 | 单条推断与混批 | 复用冻结参数，各条估计完全一致 | `src/cinemaready/cleanup_trend/service.py` | `tests/test_cleanup_trend.py::test_input_batch_invariance` |
 | TRAP-54 | 特征版本与模型不配对 | 拒绝继续推断并要求重拟合 | `src/cinemaready/cleanup_trend/service.py` | `tests/test_cleanup_trend.py::test_mismatched_model_input_version_fails` |
+| TRAP-61 | 分厅实测超过合班总耗时 | 整单隔离，不按比例压缩实测 | `src/cinemaready/joint_receipts/allocation.py` | `tests/test_joint_receipts.py::test_measured_exceeding_total_quarantines_whole_receipt` |
+| TRAP-62 | 全测齐仍对不上总耗时 | 整单隔离，禁止强行配平 | `src/cinemaready/joint_receipts/allocation.py` | `tests/test_joint_receipts.py::test_fully_measured_mismatch_quarantines_receipt` |
+| TRAP-63 | 合班标签进入校准/回放 | 合成标签只进拟合，校准回放只认分厅实测 | `src/cinemaready/joint_receipts/allocation.py` | `tests/test_joint_receipts.py::test_calibration_and_replay_never_use_synthetic_labels` |
+| TRAP-64 | 关窗后晚到的合班更正 | 隔离且不改变当期 run_id 与估计 | `src/cinemaready/joint_receipts/allocation.py` | `tests/test_joint_receipts.py::test_late_correction_does_not_change_frozen_training` |
+| TRAP-65 | 同批重跑重复用工时 | 完全重复回执去重，同厅不得二次采信 | `src/cinemaready/joint_receipts/intake.py` | `tests/test_joint_receipts.py::test_rerun_same_batch_does_not_duplicate_work_hours` |

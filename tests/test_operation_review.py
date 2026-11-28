@@ -69,7 +69,8 @@ def test_future_live_outcome_does_not_move_training_or_estimates():
     contact['result_day'] = 94
     contact['outcome'] = 1
     before = preview()
-    after = execute(entries)
+    # 合班回执随样例绑定，复算时显式带上同一份，隔离逻辑不依赖被修改的当班单。
+    after = execute(entries, joint_receipts=dataset.get('joint_receipts', ()))
     assert after['feature_stamp'] == before['feature_stamp']
     assert after['rows'] == before['rows']
     assert after['sample_hash'] != before['sample_hash']

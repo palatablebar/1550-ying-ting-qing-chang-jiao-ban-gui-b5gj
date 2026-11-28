@@ -1,6 +1,7 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+from collections.abc import Mapping
 
 from .show_handoffs import service as intake_service
 from .turnover_calendar import service as cohort_service
@@ -10,6 +11,9 @@ from .slot_backcheck import service as calibration_service
 from .programming_mix import service as monitor_service
 from .usher_windows import service as dispatch_service
 from .hall_handover import service as audit_service
+from .joint_receipts import intake as joint_intake
+from .joint_receipts import allocation as joint_allocation
+from .joint_receipts.contracts import JointImpact
 from .turnover_calendar import contracts as window_contract
 
 PRESET = Path(__file__).resolve().parents[2] / 'sample_data' / 'show_handoffs_sample.json'
@@ -20,7 +24,8 @@ MODULES = (('show_handoffs', '场次交接'),
  ('slot_backcheck', '窗口复算'),
  ('programming_mix', '排片分组'),
  ('usher_windows', '清场计划'),
- ('hall_handover', '开厅交接'))
+ ('hall_handover', '开厅交接'),
+ ('joint_receipts', '合班回执'))
 DISPLAY = {'title': '影厅清场交班轨',
  'object_name': '影厅场次',
  'unit': '分钟',
@@ -42,6 +47,8 @@ def open_fixture(path=PRESET):
         raise ValueError('样例必须包含 records 数组')
     if len(document['records']) > 2500:
         raise ValueError('单次导入最多处理 2500 条单据')
+    if 'joint_receipts' in document and not isinstance(document['joint_receipts'], list):
+        raise ValueError('合班回执必须为数组')
     return document
 
 
@@ -82,15 +89,37 @@ def replay_metrics(report):
 
 
 class ShiftDossier:
-    def __init__(self, request, as_of):
+    def __init__(self, request, as_of, joint_documents=()):
         self.raw_forms = request
+        self.raw_joint = tuple(joint_documents)
         self.calendar = replace(window_contract.WindowRule.standard(allow_censor=False),as_of=as_of)
         self.accepted = intake_service.load_samples(request,as_of)
         self.history = cohort_service.build_windows(self.accepted.entries,self.calendar)
         cohort_service.model_inputs(self.history)
         self.feature_stamp = feature_service.fit_features(self.history.train)
         self.prepared = feature_service.transform_windows(self.history,self.feature_stamp)
-        self.forecaster = model_service.fit_model(self.prepared.train,self.feature_stamp.fingerprint)
+        stamp = self.feature_stamp.fingerprint
+        # 基模只吃分厅实测，合班分摊权重与“未含合班”对照估计都以它为准。
+        self.base_forecaster = model_service.fit_model(self.prepared.train,stamp)
+        self.joint_ledger = self._build_joint_ledger(as_of)
+        # 缺分厅实测的厅不在成熟分窗，用入站拟合期原单重建特征，才能挂上合班分摊标签。
+        train_ticket_rows = tuple(row for row in self.accepted.entries if row.day in self.calendar.train)
+        self.train_vectors = feature_service.transform_all(train_ticket_rows, self.feature_stamp)
+        joint_rows = joint_allocation.synthetic_training_vectors(self.train_vectors,self.joint_ledger)
+        self.joint_training = tuple(self.prepared.train) + joint_rows
+        self.forecaster = model_service.fit_model(self.joint_training,stamp)
+
+    def _build_joint_ledger(self, as_of):
+        parsed = joint_intake.load_receipts(self.raw_joint, as_of)
+        row_map = joint_intake.source_row_map(parsed)
+        # 采信单的行号在解析阶段未落入隔离表，单独补齐。
+        for position, raw in enumerate(self.raw_joint, 1):
+            if isinstance(raw, Mapping) and isinstance(raw.get('key'), str):
+                row_map.setdefault(raw['key'], position)
+        span = self.calendar.train
+        train_tickets = tuple(row for row in self.accepted.entries if row.day in span)
+        return joint_allocation.build_ledger(parsed, self.accepted, self.history, train_tickets,
+                                             self.feature_stamp, self.base_forecaster, as_of, row_map)
 
     def grading(self):
         predictions = {}
@@ -99,6 +128,19 @@ class ShiftDossier:
                 predictions[name] = model_service.predict(self.forecaster,points,self.feature_stamp.fingerprint)
         checked = calibration_service.prepare_verification(predictions['calibration'])
         return checked, predictions
+
+    def joint_impacts(self, vectors):
+        """对照基模与合班模型，给出每个影厅的采信变化（覆盖校准/回放/当班）。"""
+        hall_index = self.joint_ledger.hall_index()
+        impacts = []
+        for vector in vectors:
+            base = model_service.predict_one(self.base_forecaster, vector).score
+            joint = model_service.predict_one(self.forecaster, vector).score
+            item = hall_index.get(vector.key)
+            receipt = item.receipt if item is not None else None
+            label = item.allocated if item is not None else None
+            impacts.append(JointImpact(vector.key, receipt, vector.cohort, base, joint, label))
+        return tuple(impacts)
 
     def verification(self, observed, calibration):
         holdout = calibration_service.validate_predictions(observed['replay'],calibration)
@@ -109,15 +151,19 @@ class ShiftDossier:
         return holdout, assignment, detection
 
     def seal(self, plan, mode):
-        return audit_service.close_batch(self.raw_forms,self.accepted,self.history,plan,self.feature_stamp.fingerprint,self.forecaster.name,mode)
+        return audit_service.close_batch(self.raw_forms,self.accepted,self.history,plan,
+                                         self.feature_stamp.fingerprint,self.forecaster.name,mode,
+                                         self.joint_ledger)
 
 
-def execute(documents, capacity=12, mode='balanced', *, as_of=96):
+def execute(documents, capacity=12, mode='balanced', *, as_of=96, joint_receipts=()):
     if type(as_of) is not int or as_of not in range(91,3651):
         raise ValueError('截至工日超出当前排班表')
     if not isinstance(documents,(tuple,list)) or not 1<=len(documents)<=2500:
         raise ValueError('需要 1 至 2500 份可识别单据')
-    dossier = ShiftDossier(documents,as_of)
+    if not isinstance(joint_receipts,(tuple,list)) or len(joint_receipts)>2500:
+        raise ValueError('合班回执数量超出批次限制')
+    dossier = ShiftDossier(documents,as_of,tuple(joint_receipts))
     fitted_calibration, estimates = dossier.grading()
     evaluated, checked_live, drift = dossier.verification(estimates,fitted_calibration)
     allocation = dispatch_service.plan_jobs(checked_live,drift.domain,capacity,mode)
@@ -136,6 +182,17 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     ]
     vectors = {item.key: item for item in features.live}
     row_list = rows_for(allocation, scored, vectors)
+    # 合班触达的缺测厅不在成熟训练向量里，用入站拟合期原单补齐特征后再做对照。
+    scored_vectors = dossier.train_vectors + features.calibration + features.replay + features.live
+    impacts = dossier.joint_impacts(scored_vectors)
+    impact_rows = [item.evidence() for item in impacts]
+    impact_by_key = {item.key: item for item in impacts}
+    for row in row_list:
+        impact = impact_by_key[row['key']]
+        row['joint_receipt'] = impact.receipt
+        row['joint_label'] = None if impact.synthetic_label is None else round(impact.synthetic_label, 4)
+        row['base_estimate'] = round(impact.base_estimate, 4)
+        row['estimate_delta'] = round(impact.joint_estimate - impact.base_estimate, 4)
     operating_rows = dispatch_service.operating_ledger(row_list)
     overtime = calibration_service.boundary_diagnostics(evaluated, 15)
     sector = calibration_service.sector_replay(evaluated, 15)
@@ -144,6 +201,9 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
     features_glance = feature_service.feature_evidence(state) + feature_service.measure_review(features)
     weight_rows = [{'量测': key, '取值': value} for key, value in kernel.evidence]
     ignored = [issue.evidence() for issue in intake.issues]
+    joint_rows = joint_allocation.joint_evidence(dossier.joint_ledger)
+    joint_quarantine = [issue.evidence() for issue in dossier.joint_ledger.quarantined]
+    allocation_rows = [item.evidence() for item in dossier.joint_ledger.allocations]
     details = [
         stage_at(0, f'接收 {intake.source_rows} 条，采用 {len(intake.entries)} 条', intake_service.preliminary_evidence(intake), ignored),
         stage_at(1, f'拟合 {len(windows.train)} 条，校准 {len(windows.calibration)} 条，回放 {len(windows.replay)} 条', cohort_service.window_evidence(windows) + cohort_service.readiness_evidence(windows, as_of)),
@@ -152,7 +212,9 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
         stage_at(4, f'{fitted_calibration.method} · {performance.status} · {performance.count} 条回放实绩', calibration_service.calibration_evidence(performance) + [overtime] + sector),
         stage_at(5, f'{drift.status} · {len(drift.domain)} 张单据需外推判读', monitor_service.shift_evidence(drift, coverage) + operating_shift),
         stage_at(6, f'本班占用 {allocation.capacity-allocation.balance} / {allocation.capacity} 个工位单位', dispatch_service.action_evidence(allocation) + dispatch_service.operating_group(checked_live, allocation)),
-        stage_at(7, f'处置凭证 {closed.stamp} · 额度守恒', audit_service.reconciliation_evidence(closed) + field_evidence['执行业务单']),
+        stage_at(7, f'处置凭证 {closed.stamp} · 额度守恒', audit_service.reconciliation_evidence(closed, dossier.joint_ledger) + field_evidence['执行业务单']),
+        stage_at(8, f'采信合班单 {len(dossier.joint_ledger.accepted)} 张，隔离 {len(dossier.joint_ledger.quarantined)} 张，分摊厅 {len(dossier.joint_ledger.allocations)} 个',
+                 joint_rows + allocation_rows + [{'核对项': '合班采信对单厅估计的影响', '明细': impact_rows}], joint_quarantine),
     ]
     details[6]['operating_rows'] = operating_rows
     details[6]['operating_title'] = '清场倒排窗口'
@@ -173,6 +235,11 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
               'policy_hash': closed.policy_hash, 'feature_stamp': state.fingerprint,
               'model': kernel.name, 'run_id': closed.stamp, 'object_name': DISPLAY['object_name'],
               'unit': DISPLAY['unit'], 'sections': details, 'flow_counts': list(states.items()),
+              'joint_summary': {'receipts': len(dossier.joint_ledger.accepted),
+                                'quarantined': len(dossier.joint_ledger.quarantined),
+                                'allocated_halls': len(dossier.joint_ledger.allocations),
+                                'synthetic_labels': sum(1 for item in dossier.joint_ledger.allocations if item.measured is None)},
+              'joint_impacts': impact_rows,
               'measures': {'seats': ('总座数', '席'),
  'filled': ('本场上座', '%'),
  'spill': ('报告污渍点', '处'),
@@ -184,4 +251,5 @@ def execute(documents, capacity=12, mode='balanced', *, as_of=96):
 
 def preview(capacity=12, mode='balanced'):
     fixture = open_fixture()
-    return execute(fixture['records'], capacity, mode, as_of=fixture['as_of'])
+    return execute(fixture['records'], capacity, mode, as_of=fixture['as_of'],
+                   joint_receipts=fixture.get('joint_receipts', ()))

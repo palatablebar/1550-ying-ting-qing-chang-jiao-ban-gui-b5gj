@@ -80,6 +80,14 @@ function renderMeasurements(card, row) {
         snapshot.append(node('dt',labels[key][0]),node('dd',row.unmeasured.includes(key) ? `未报，拟合补值 ${valueOf(value)} ${labels[key][1]}` : `${valueOf(value)} ${labels[key][1]}`));
     }
     card.append(node('h3','单据量测','inner-heading'),snapshot);
+    if (row.joint_receipt) {
+        const joint = node('dl',undefined,'record-fields');
+        joint.append(node('dt','采信合班单'),node('dd',row.joint_receipt));
+        joint.append(node('dt','采信合班耗时'),node('dd',`${row.joint_label} 分钟`));
+        joint.append(node('dt','未含合班估计'),node('dd',`${format.format(row.base_estimate)} 分钟`));
+        joint.append(node('dt','合班带来的估计变化'),node('dd',`${format.format(row.estimate_delta)} 分钟`));
+        card.append(node('h3','合班回执采信','inner-heading'),joint);
+    }
     const operations = node('dl',undefined,'record-fields');
     for (const [name,value] of row.operations) operations.append(node('dt',name),node('dd',value));
     card.append(node('h3','作业量计算','inner-heading'),operations);
@@ -242,6 +250,7 @@ byId('batch-file').addEventListener('change',async (event) => {
         const incoming = JSON.parse(await file.text());
         if (!incoming || !Array.isArray(incoming.records)) throw new Error('文件须包含 records 数组');
         const custom = {records:incoming.records,as_of:incoming.as_of ?? 96};
+        if (Array.isArray(incoming.joint_receipts)) custom.joint_receipts = incoming.joint_receipts;
         const setting = {capacity:ledger?.capacity ?? 12,strategy:ledger?.mode ?? 'balanced'};
         const data = await requestResult('/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...custom,...setting})});
         currentBatch = custom;

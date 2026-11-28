@@ -47,14 +47,15 @@ def run_case():
     if not isinstance(request_data,dict):
         return failure('请求体应为 JSON 对象')
     fields=set(request_data)
-    if fields-{'capacity','strategy','records','as_of'}:
+    if fields-{'capacity','strategy','records','as_of','joint_receipts'}:
         return failure('包含不支持的字段')
     try:
         stock,method=seating(request_data.get('capacity',12),request_data.get('strategy','balanced'))
         if 'records' in fields:
-            return execute(request_data['records'],stock,method,as_of=request_data.get('as_of',96))
-        if 'as_of' in fields:
-            raise ValueError('调整截止日时需一并提交单据')
+            return execute(request_data['records'],stock,method,as_of=request_data.get('as_of',96),
+                           joint_receipts=request_data.get('joint_receipts',()))
+        if 'as_of' in fields or 'joint_receipts' in fields:
+            raise ValueError('调整截止日或合班回执时需一并提交单据')
         return CACHE(stock,method)
     except ValueError as invalid:
         return failure(str(invalid))
@@ -107,7 +108,8 @@ def main():
             limits=seating(action.capacity,action.strategy)
             if action.input is not None:
                 batch=open_fixture(action.input)
-                result=execute(batch['records'],*limits,as_of=batch.get('as_of',96))
+                result=execute(batch['records'],*limits,as_of=batch.get('as_of',96),
+                               joint_receipts=batch.get('joint_receipts',()))
             else:
                 result=CACHE(*limits)
             text=json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+'\n'

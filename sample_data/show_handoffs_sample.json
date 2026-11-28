@@ -55,8 +55,6 @@
       "day": 3,
       "received": 3,
       "revision": 1,
-      "result_day": 6,
-      "outcome": 9.12499,
       "observed": true,
       "seats": 166,
       "filled": 39,
@@ -103,8 +101,6 @@
       "day": 4,
       "received": 5,
       "revision": 1,
-      "result_day": 7,
-      "outcome": 8.24797,
       "observed": true,
       "seats": 119,
       "filled": 38,
@@ -119,8 +115,6 @@
       "day": 4,
       "received": 4,
       "revision": 1,
-      "result_day": 8,
-      "outcome": 20.56989,
       "observed": true,
       "seats": 164,
       "filled": 61,
@@ -2880,6 +2874,92 @@
       "minutes": 23,
       "bins": 4,
       "stairs": 35
+    }
+  ],
+  "joint_receipts": [
+    {
+      "key": "JR-001",
+      "cohort": "标准厅",
+      "day": 4,
+      "received": 5,
+      "revision": 1,
+      "result_day": 8,
+      "total": 24.09055,
+      "observed": true,
+      "cleaner": "王雪",
+      "halls": [
+        {
+          "key": "CH-1101",
+          "measured": 8.15274
+        },
+        {
+          "key": "CH-1110",
+          "measured": 15.93781
+        }
+      ]
+    },
+    {
+      "key": "JR-002",
+      "cohort": "标准厅",
+      "day": 5,
+      "received": 6,
+      "revision": 1,
+      "result_day": 9,
+      "total": 19.0,
+      "observed": true,
+      "cleaner": "王雪",
+      "halls": [
+        {
+          "key": "CH-1104",
+          "measured": null
+        },
+        {
+          "key": "CH-1107",
+          "measured": null
+        }
+      ]
+    },
+    {
+      "key": "JR-003",
+      "cohort": "小剧场",
+      "day": 6,
+      "received": 7,
+      "revision": 1,
+      "result_day": 10,
+      "total": 38.0,
+      "observed": true,
+      "cleaner": "李岚",
+      "halls": [
+        {
+          "key": "CH-1105",
+          "measured": 19.89849
+        },
+        {
+          "key": "CH-1108",
+          "measured": null
+        }
+      ]
+    },
+    {
+      "key": "JR-BAD-TOTAL",
+      "cohort": "巨幕厅",
+      "day": 6,
+      "received": 7,
+      "revision": 1,
+      "result_day": 10,
+      "total": 20.0,
+      "observed": true,
+      "cleaner": "赵峰",
+      "halls": [
+        {
+          "key": "CH-1103",
+          "measured": 18.99548
+        },
+        {
+          "key": "CH-1106",
+          "measured": 14.72937
+        }
+      ]
     }
   ]
 }

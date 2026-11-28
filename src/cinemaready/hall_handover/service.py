@@ -1,6 +1,5 @@
 from .work_order import check_hall_handover as site_checklist
 from collections import Counter
-from dataclasses import astuple
 from hashlib import sha256
 from json import dumps
 from struct import pack
@@ -31,7 +30,7 @@ def policy_fingerprint(capacity,mode,feature_id,model_kind):
     return stable_digest((capacity,mode,model_kind,POLICY_VERSION,feature_id))[:16]
 
 
-def check_flow(intake, windows, dispatched):
+def check_flow(intake, windows, dispatched, joint_ledger=None):
     decisions=tuple(dispatched.jobs)
     source=tuple(windows.live)
     if sorted(item.key for item in decisions) != sorted(item.key for item in source):
@@ -49,17 +48,37 @@ def check_flow(intake, windows, dispatched):
     treated.extend(ref for ref,_ in windows.excluded)
     if len(treated)!=len(sources) or set(treated)!=sources or len(sources)+len(intake.issues)!=intake.source_rows:
         raise ArithmeticError('版次保留、分窗及隔离无法对账')
+    joint_halls = 0
+    if joint_ledger is not None:
+        joint_received = joint_ledger.source_rows
+        joint_quarantined = len(joint_ledger.quarantined)
+        joint_halls = len(joint_ledger.allocations)
+        if joint_received != len(joint_ledger.accepted) + joint_quarantined:
+            raise ArithmeticError('合班回执隔离数无法对账')
+        claimed = [item.key for item in joint_ledger.allocations]
+        if len(claimed) != len(set(claimed)):
+            raise ArithmeticError('同批合班单重复用工时')
+        if not set(claimed) <= sources:
+            raise ArithmeticError('合班分摊影厅缺少原单')
     return LedgerCheck(raw=intake.source_rows,isolated=len(intake.issues),mature_excluded=len(windows.excluded),
                        scored=len(decisions),capacity=dispatched.capacity,resource_used=by_group.total(),
-                       balance=dispatched.balance,states=tuple(sorted(disposition.items())))
+                       balance=dispatched.balance,states=tuple(sorted(disposition.items())),
+                       joint_halls=joint_halls)
 
 
-def close_batch(dataset,intake,windows,dispatched,feature_id,model_kind,mode):
-    counts=check_flow(intake,windows,dispatched)
-    upload=data_fingerprint(dataset)
+def close_batch(dataset,intake,windows,dispatched,feature_id,model_kind,mode,joint_ledger):
+    counts=check_flow(intake,windows,dispatched,joint_ledger)
+    # 只有采信合班单进入批次指纹；被隔离或去重的回执不改写当期运行身份。
+    accepted_joint = tuple(sorted(
+        ((receipt.key, receipt.cohort, receipt.day, receipt.received, receipt.revision,
+          receipt.result_day, receipt.total, receipt.observed,
+          tuple((part.key, part.measured) for part in receipt.portions))
+         for receipt in joint_ledger.accepted),
+        key=lambda item: item[0]))
+    upload=stable_digest((data_fingerprint(dataset),stable_digest(accepted_joint)))
     settings=policy_fingerprint(dispatched.capacity,mode,feature_id,model_kind)
     decisions=tuple((job.key,job.state,job.cost,job.reason,job.estimate) for job in dispatched.jobs)
-    checksum=stable_digest((upload,settings,astuple(counts),*decisions))[:16]
+    checksum=stable_digest((upload,settings,counts.identity(),*decisions))[:16]
     return BatchReceipt(checksum,upload,settings,counts,decisions)
 
 
@@ -73,11 +92,15 @@ def compare(before, after):
             '策略变化': before.policy_hash != after.policy_hash, '样本变化': before.batch_hash != after.batch_hash}
 
 
-def reconciliation_evidence(receipt):
+def reconciliation_evidence(receipt, joint_ledger=None):
     ledger = receipt.totals
     rows = [{'核对项': '原始记录', '数量': ledger.raw}, {'核对项': '入站隔离', '数量': ledger.isolated},
             {'核对项': '窗口隔离', '数量': ledger.mature_excluded}, {'核对项': '当班对象', '数量': ledger.scored},
             {'核对项': '已用额度', '数量': ledger.resource_used}, {'核对项': '额度结余', '数量': ledger.balance}]
+    if joint_ledger is not None and joint_ledger.source_rows:
+        rows.extend(({'核对项': '合班回执接收', '数量': joint_ledger.source_rows},
+                     {'核对项': '合班回执隔离', '数量': len(joint_ledger.quarantined)},
+                     {'核对项': '合班采信影厅', '数量': ledger.joint_halls}))
     rows.extend({'核对项': state, '数量': count} for state, count in ledger.states)
     return rows
 

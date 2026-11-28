@@ -7,7 +7,7 @@ ROUTE = '/api/cinemaready'
 
 def test_preset_workbench_has_real_business_rows():
     output = app.test_client().get(ROUTE+'/overview').get_json()
-    assert len(output['metrics']) == 5 and len(output['sections']) == 8
+    assert len(output['metrics']) == 5 and len(output['sections']) == 9
     assert len(output['rows']) >= 10
     assert output['model'] == '指数平滑与分厅残差'
 
@@ -58,4 +58,42 @@ def test_changed_profile_fetches_matching_stage():
 @pytest.mark.parametrize('capacity',[0,True,61,None,'8',3.5])
 def test_capacity_type_check(capacity):
     response = app.test_client().post(ROUTE+'/run',json={'capacity':capacity})
+    assert response.status_code == 422
+
+
+def test_joint_receipts_flow_through_api():
+    doc = open_fixture()
+    response = app.test_client().post(ROUTE+'/run', json={
+        'records': doc['records'], 'as_of': doc['as_of'],
+        'joint_receipts': doc['joint_receipts']})
+    assert response.status_code == 200
+    body = response.get_json()
+    stage = body['sections'][8]
+    assert stage['key'] == 'joint_receipt' or stage['key'] == 'joint_receipts'
+    assert body['joint_summary']['receipts'] == 3
+    assert {row['单号'] for row in stage['records'] if '单号' in row}
+    # 导出结构可直接对账采信耗时与估计变化。
+    assert all(set(item) >= {'单号', '未含合班估计', '采信合班后估计', '估计变化'}
+               for item in body['joint_impacts'])
+
+
+def test_late_joint_correction_keeps_run_identity():
+    doc = open_fixture()
+    payload = {'records': doc['records'], 'as_of': doc['as_of'],
+               'joint_receipts': doc['joint_receipts']}
+    baseline = app.test_client().post(ROUTE+'/run', json=payload).get_json()
+    late = dict(doc['joint_receipts'][1])
+    late['key'] = 'JR-LATE-WEB'
+    late['received'] = 41
+    late['result_day'] = 42
+    response = app.test_client().post(ROUTE+'/run', json={
+        **payload, 'joint_receipts': [*doc['joint_receipts'], late]})
+    body = response.get_json()
+    assert body['run_id'] == baseline['run_id']
+    assert body['rows'] == baseline['rows']
+    assert 'FIT_WINDOW_CLOSED' in {item['原因'] for item in body['sections'][8]['errors']}
+
+
+def test_joint_receipts_require_records():
+    response = app.test_client().post(ROUTE+'/run', json={'joint_receipts': []})
     assert response.status_code == 422
